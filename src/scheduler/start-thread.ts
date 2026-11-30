@@ -1,3 +1,9 @@
+import {
+  deserializeError,
+  workerFailed,
+  workerExited,
+  unreadableWorkerMessage,
+} from "../errors/worker-errors.ts";
 import type { JobReply, NestedRequest, NestedCancel } from "../runtime/protocol.ts";
 import type { Job } from "./queue.ts";
 
@@ -50,13 +56,7 @@ export function startThread(events: ThreadEvents): Slot {
       if (data.ok === true) {
         slot.job.resolve(data.value);
       } else if (data.ok === false && typeof data.error?.message === "string") {
-        const error = new Error(data.error.message);
-
-        error.name = data.error.name;
-
-        if (data.error.stack) error.stack = data.error.stack;
-
-        slot.job.reject(error);
+        slot.job.reject(deserializeError(data.error));
       } else {
         return;
       }
@@ -65,18 +65,14 @@ export function startThread(events: ThreadEvents): Slot {
     },
   );
 
-  worker.addEventListener("error", (event) =>
-    events.failed(slot, new Error(event.message || "Worker failed")),
-  );
-  worker.addEventListener("messageerror", () =>
-    events.failed(slot, new Error("Could not deserialize worker message")),
-  );
+  worker.addEventListener("error", (event) => events.failed(slot, workerFailed(event.message)));
+  worker.addEventListener("messageerror", () => events.failed(slot, unreadableWorkerMessage()));
   worker.addEventListener(
     "close",
     (event) => {
       // The job may have produced side effects before crashing. Only queued jobs
       // may be reassigned to a replacement worker.
-      slot.job?.reject(new Error(`Worker exited with code ${(event as CloseEvent).code}`));
+      slot.job?.reject(workerExited((event as CloseEvent).code));
       events.closed(slot);
     },
     { once: true },

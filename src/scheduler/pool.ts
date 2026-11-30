@@ -1,3 +1,4 @@
+import * as poolErrors from "../errors/pool-errors.ts";
 import { availableParallelism } from "node:os";
 import type { JobRequest } from "../runtime/protocol.ts";
 import type { TaskOptions } from "./options.ts";
@@ -42,7 +43,7 @@ export interface WorkerPoolOptions {
 
 function poolLimit(name: string, value: number, minimum: number): number {
   if (!Number.isSafeInteger(value) || value < minimum) {
-    throw new RangeError(`Worker pool ${name} must be an integer >= ${minimum}`);
+    throw poolErrors.invalidPoolLimit(name, minimum);
   }
 
   return value;
@@ -113,7 +114,7 @@ export class WorkerPool {
     batch = false,
     options?: TaskOptions,
   ): Promise<unknown> {
-    if (this.draining) return Promise.reject(new Error("Worker pool is closed"));
+    if (this.draining) return Promise.reject(poolErrors.poolClosed());
 
     return this.regular.submit({ module, className, method, args, batch }, options);
   }
@@ -134,7 +135,7 @@ export class WorkerPool {
     args: unknown[],
     options?: TaskOptions,
   ): Promise<unknown> {
-    if (this.draining) return Promise.reject(new Error("Worker pool is closed"));
+    if (this.draining) return Promise.reject(poolErrors.poolClosed());
 
     return this.submitBlocking({ module, className, method, args }, options);
   }
@@ -155,7 +156,7 @@ export class WorkerPool {
   async withBatch<T>(
     operation: (run: WorkerPool["run"], availableWorkers: () => number) => Promise<T>,
   ): Promise<T> {
-    if (this.draining) throw new Error("Worker pool is closed");
+    if (this.draining) throw poolErrors.poolClosed();
 
     return this.regular.withBatch(async () => {
       let active = true;
@@ -163,7 +164,7 @@ export class WorkerPool {
       try {
         return await operation(
           (module, className, method, args, batch, options) => {
-            if (!active) return Promise.reject(new Error("Worker batch has finished"));
+            if (!active) return Promise.reject(poolErrors.batchFinished());
 
             return this.regular.submit({ module, className, method, args, batch }, options);
           },

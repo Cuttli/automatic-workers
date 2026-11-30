@@ -1,3 +1,4 @@
+import * as taskErrors from "../errors/task-errors.ts";
 /** Queue preference for a waiting job. Jobs of equal priority are dispatched in arrival order. */
 export type TaskPriority = "high" | "normal" | "low";
 
@@ -19,10 +20,10 @@ export function validateTaskOptions(options: TaskOptions): void {
     priority !== "normal" &&
     priority !== "low"
   ) {
-    throw new TypeError("Task priority must be high, normal, or low");
+    throw taskErrors.invalidPriority();
   }
 
   if (signal !== undefined && !(signal instanceof AbortSignal)) {
-    throw new TypeError("Task signal must be an AbortSignal");
+    throw taskErrors.invalidSignal();
   }
 }

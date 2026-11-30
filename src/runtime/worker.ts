@@ -1,4 +1,5 @@
-import { serializeError, type JobRequest, type JobReply, type NestedReply } from "./protocol.ts";
+import { serializeError } from "../errors/worker-errors.ts";
+import { type JobRequest, type JobReply, type NestedReply } from "./protocol.ts";
 import { startWorkerRegistry } from "./registry.ts";
 import { contexts, type JobScope } from "./job-context.ts";
 import { execute } from "./execute.ts";

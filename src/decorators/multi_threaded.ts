@@ -1,3 +1,4 @@
+import * as taskErrors from "../errors/task-errors.ts";
 import { registerMapper } from "../tasks/mapWorkers.ts";
 import { scheduleMap } from "../scheduler/map.ts";
 import {
@@ -41,7 +42,7 @@ function bindMethod(module: string, name: string, original: Function) {
   return {
     wrapped,
     setOwner(label: string | undefined, type: Function) {
-      if (!label) throw new TypeError("@multi_threaded requires a named class");
+      if (!label) throw taskErrors.unnamedClass();
 
       registerWorkerClass(module, label, type);
       className = label;
@@ -64,7 +65,7 @@ function applyDecorator(
   if (context.kind === "class") {
     const className = context.name;
 
-    if (!className) throw new TypeError("@multi_threaded requires a named class");
+    if (!className) throw taskErrors.unnamedClass();
 
     registerWorkerClass(module, className, value);
 
@@ -107,9 +108,7 @@ function applyDecorator(
     context.private ||
     typeof context.name !== "string"
   ) {
-    throw new TypeError(
-      "@multi_threaded requires a class or a public static method with a string name",
-    );
+    throw taskErrors.invalidDecoratorTarget();
   }
 
   const binding = bindMethod(module, context.name, value);
@@ -163,8 +162,7 @@ export function multi_threaded(
     ) => applyDecorator(moduleKey(value), target, targetContext);
   }
 
-  if (!context)
-    throw new TypeError("Use @multi_threaded on a class or a public static async method");
+  if (!context) throw taskErrors.invalidDecoratorCall();
 
   return applyDecorator(moduleKey(workerRuntime?.entryModule ?? Bun.main), value, context);
 }

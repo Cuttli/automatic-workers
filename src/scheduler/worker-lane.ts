@@ -1,11 +1,8 @@
+import { serializeError } from "../errors/worker-errors.ts";
+import * as poolErrors from "../errors/pool-errors.ts";
 import { addAbortListener } from "node:events";
 
-import {
-  serializeError,
-  type JobRequest,
-  type NestedRequest,
-  type NestedReply,
-} from "../runtime/protocol.ts";
+import { type JobRequest, type NestedRequest, type NestedReply } from "../runtime/protocol.ts";
 import { validateTaskOptions, type TaskOptions } from "./options.ts";
 import { JobQueue, type Job } from "./queue.ts";
 
@@ -64,7 +61,7 @@ export class WorkerLane {
       if (signal?.aborted) throw signal.reason;
 
       if (this.live >= this.size && !this.idle.size && this.queue.size >= this.maxQueue) {
-        throw new Error("Worker pool queue is full");
+        throw poolErrors.queueFull(!!request.blocking, this.maxQueue);
       }
 
       const job: Job = {
@@ -199,7 +196,7 @@ export class WorkerLane {
     const saturated = this.queue.size > 0 || (this.live >= this.size && !this.idle.size);
 
     try {
-      if (request.blocking && !current) throw new Error("The originating worker job has finished");
+      if (request.blocking && !current) throw poolErrors.parentFinished();
 
       if (owner?.request.blocking || (!request.blocking && (!current || saturated))) {
         response = { kind: "nested-result", id, inline: true, args: request.args };

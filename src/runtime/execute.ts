@@ -1,3 +1,4 @@
+import * as taskErrors from "../errors/task-errors.ts";
 import type { JobRequest } from "./protocol.ts";
 import { methodTarget, moduleKey, originalWorkerMethod, workerClass } from "./registry.ts";
 
@@ -20,12 +21,11 @@ async function loadClass(module: string, className: string): Promise<Function> {
     ),
   );
 
-  if (candidates.size > 1)
-    throw new TypeError(`Ambiguous exported class ${className} in ${module}`);
+  if (candidates.size > 1) throw taskErrors.ambiguousExport(className, module);
 
   const owner = candidates.values().next().value;
 
-  if (!owner) throw new TypeError(`Could not find @multi_threaded class ${className} in ${module}`);
+  if (!owner) throw taskErrors.missingClass(className, module);
 
   return owner;
 }
@@ -40,9 +40,7 @@ export async function execute(request: JobRequest): Promise<unknown> {
     const target = methodTarget(member);
 
     if (!target?.blocking || target.owner !== owner || target.method !== method) {
-      throw new TypeError(
-        `${className}.${method} must be a synchronous static method on a @multi_threaded class`,
-      );
+      throw taskErrors.missingBlockingMethod(className, method);
     }
 
     return member.apply(owner, args);
@@ -50,8 +48,7 @@ export async function execute(request: JobRequest): Promise<unknown> {
 
   const original = originalWorkerMethod(member);
 
-  if (!original)
-    throw new TypeError(`${className}.${method} must be decorated with @multi_threaded`);
+  if (!original) throw taskErrors.missingRegularMethod(className, method);
 
   if (!request.batch) return original.apply(owner, args);
 

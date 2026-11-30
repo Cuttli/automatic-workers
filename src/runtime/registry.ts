@@ -1,3 +1,4 @@
+import * as taskErrors from "../errors/task-errors.ts";
 import { isAbsolute } from "node:path";
 import type { WorkerPool } from "../scheduler/pool.ts";
 
@@ -48,7 +49,7 @@ export function registerWorkerClass(module: string, name: string, type: Function
 export function workerClass(module: string, name: string): Function | undefined {
   const owner = classes.get(module)?.get(name);
 
-  if (owner === null) throw new TypeError(`Ambiguous @multi_threaded class ${name} in ${module}`);
+  if (owner === null) throw taskErrors.ambiguousRegisteredClass(name, module);
 
   return owner;
 }

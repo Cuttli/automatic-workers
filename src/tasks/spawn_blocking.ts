@@ -1,3 +1,4 @@
+import * as taskErrors from "../errors/task-errors.ts";
 import { methodTarget } from "../runtime/registry.ts";
 import { taskRunner } from "../scheduler/shared-pool.ts";
 
@@ -20,9 +21,7 @@ export async function spawnBlocking<Args extends unknown[], Result>(
   const target = methodTarget(method);
 
   if (!target?.blocking) {
-    throw new TypeError(
-      "spawnBlocking requires a synchronous static method on a @multi_threaded class",
-    );
+    throw taskErrors.invalidBlockingMethod();
   }
 
   const { module, className, method: name } = target;

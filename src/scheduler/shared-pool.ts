@@ -1,3 +1,4 @@
+import * as poolErrors from "../errors/pool-errors.ts";
 import { workerRuntime } from "../runtime/registry.ts";
 import { WorkerPool, type WorkerPoolOptions, type WorkerPoolStats } from "./pool.ts";
 
@@ -19,7 +20,7 @@ export function taskRunner() {
  * ```
  */
 export function configureWorkers(options: WorkerPoolOptions): void {
-  if (pool) throw new Error("Call closeWorkers() before reconfiguring the pool");
+  if (pool) throw poolErrors.poolAlreadyConfigured();
 
   pool = new WorkerPool(options);
 }
@@ -48,7 +49,7 @@ export async function closeWorkers(): Promise<void> {
  * @throws If called from a pool worker.
  */
 export function getWorkerStats(): WorkerPoolStats {
-  if (workerRuntime) throw new Error("Read shared worker stats from the coordinator");
+  if (workerRuntime) throw poolErrors.statsInsideWorker();
 
   return (
     pool?.stats() ?? {

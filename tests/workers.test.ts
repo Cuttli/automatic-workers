@@ -278,7 +278,9 @@ test("queue capacity bounds the number of waiting calls", async () => {
     const first = pool.run(moduleUrl, "Jobs", "echo", [1]);
     const second = pool.run(moduleUrl, "Jobs", "echo", [2]);
 
-    await expect(pool.run(moduleUrl, "Jobs", "echo", [3])).rejects.toThrow();
+    await expect(pool.run(moduleUrl, "Jobs", "echo", [3])).rejects.toThrow(
+      "The regular worker queue is full (waiting job limit 1).",
+    );
     expect(await Promise.all([first, second])).toEqual([1, 2]);
     expect(await pool.run(moduleUrl, "Jobs", "echo", [4])).toBe(4);
   } finally {

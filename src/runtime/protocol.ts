@@ -1,3 +1,4 @@
+import type { WorkerErrorData } from "../errors/worker-errors.ts";
 import type { TaskPriority } from "../scheduler/options.ts";
 
 export interface JobRequest {
@@ -14,8 +15,7 @@ export interface JobRequest {
 }
 
 export type JobReply =
-  | { id: number; ok: true; value: unknown }
-  | { id: number; ok: false; error: { name: string; message: string; stack?: string } };
+  { id: number; ok: true; value: unknown } | { id: number; ok: false; error: WorkerErrorData };
 
 export interface NestedRequest {
   kind: "nested";
@@ -33,20 +33,3 @@ export type NestedReply =
   | { kind: "nested-result"; id: number; cancelled: true }
   | { kind: "nested-result"; id: number; inline: true; args: unknown[]; spareCapacity?: Int32Array }
   | { kind: "nested-result"; reply: JobReply };
-
-export function serializeError(thrown: unknown): { name: string; message: string; stack?: string } {
-  try {
-    if (thrown instanceof Error) {
-      return {
-        name: String(thrown.name),
-        message: String(thrown.message),
-        stack: typeof thrown.stack === "string" ? thrown.stack : undefined,
-      };
-    }
-
-    return { name: "Error", message: String(thrown) };
-  } catch {
-    // Even a thrown proxy or a throwing toString must settle the parent promise.
-    return { name: "Error", message: "Worker threw a value that could not be serialized" };
-  }
-}

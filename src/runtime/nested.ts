@@ -1,3 +1,5 @@
+import { abortedTask, deserializeError } from "../errors/worker-errors.ts";
+import * as poolErrors from "../errors/pool-errors.ts";
 import { addAbortListener } from "node:events";
 import type { TaskOptions } from "../scheduler/options.ts";
 import type { JobRequest, NestedRequest, NestedCancel, NestedReply } from "./protocol.ts";
@@ -58,7 +60,7 @@ async function runNested(
   signal?.throwIfAborted();
 
   if (request.blocking && !scope?.active && !scope?.request.blocking) {
-    throw new Error("Cannot submit blocking work after its parent worker job has finished");
+    throw poolErrors.parentFinished();
   }
 
   // Under saturation the coordinator would send this call straight back.
@@ -110,13 +112,13 @@ async function runNested(
     // originating isolate still owns the exact reason supplied by its caller.
     if (signal?.aborted) throw signal.reason;
 
-    throw new DOMException("Task was aborted", "AbortError");
+    throw abortedTask();
   }
 
   if ("inline" in response) {
     if (response.spareCapacity) spareCapacity = response.spareCapacity;
 
-    if (request.blocking) throw new Error("Blocking work requires a dedicated blocking worker");
+    if (request.blocking) throw poolErrors.blockingWorkerRequired();
 
     // The parent returned its clone of the submitted args. Execute the original
     // once here without issuing another request to the saturated pool.
@@ -127,11 +129,5 @@ async function runNested(
 
   if (reply.ok) return reply.value;
 
-  const error = new Error(reply.error.message);
-
-  error.name = reply.error.name;
-
-  if (reply.error.stack) error.stack = reply.error.stack;
-
-  throw error;
+  throw deserializeError(reply.error);
 }

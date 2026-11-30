@@ -25,7 +25,9 @@ describe("blocking workers", () => {
     const queued = spawnBlocking(BlockingJobs.inspect, "queued");
 
     try {
-      await expect(spawnBlocking(BlockingJobs.inspect, "overflow")).rejects.toThrow();
+      await expect(spawnBlocking(BlockingJobs.inspect, "overflow")).rejects.toThrow(
+        "The blocking worker queue is full (waiting job limit 1).",
+      );
 
       const arrived = await Atomics.waitAsync(gate, 0, 0, 1500).value;
 

@@ -1,3 +1,4 @@
+import * as taskErrors from "../errors/task-errors.ts";
 import { methodTarget } from "../runtime/registry.ts";
 import { validateTaskOptions, type TaskOptions } from "../scheduler/options.ts";
 import { taskRunner } from "../scheduler/shared-pool.ts";
@@ -22,11 +23,11 @@ export async function schedule<Args extends unknown[], Result>(
 ): Promise<Awaited<Result>> {
   validateTaskOptions(options);
 
-  if (!Array.isArray(args)) throw new TypeError("schedule requires an array of method arguments");
+  if (!Array.isArray(args)) throw taskErrors.invalidScheduleArguments();
 
   const target = methodTarget(method);
 
-  if (!target) throw new TypeError("schedule requires a registered @multi_threaded method");
+  if (!target) throw taskErrors.unregisteredScheduleMethod();
 
   const runner = taskRunner();
 

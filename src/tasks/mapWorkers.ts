@@ -1,3 +1,4 @@
+import * as taskErrors from "../errors/task-errors.ts";
 import type { TaskOptions } from "../scheduler/options.ts";
 
 type Mapper = (inputs: readonly unknown[], options?: TaskOptions) => Promise<unknown[]>;
@@ -30,7 +31,7 @@ export async function mapWorkers<Input, Output>(
 ): Promise<Output[]> {
   const mapper = mappers.get(method);
 
-  if (!mapper) throw new TypeError("mapWorkers expects a @multi_threaded method");
+  if (!mapper) throw taskErrors.invalidMapMethod();
 
   return (await mapper(inputs, options)) as Output[];
 }
