@@ -20,6 +20,8 @@ export async function scheduleMap(
   if (inputs.length === 0) return [];
 
   const items = inputs.slice();
+  // Reserve one slot per input because chunks can finish out of order.
+  // oxlint-disable-next-line unicorn/no-new-array
   const results = new Array<unknown>(items.length);
   const width = Math.min(pool.size, items.length);
   // Aim for short batches so the pool regularly gets a chance to assign other jobs.

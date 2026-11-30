@@ -32,10 +32,13 @@
     "bench": "bun benchmarks/cpu.ts",
     "bench:scheduler": "bun benchmarks/scheduler.ts",
     "format": "prettier --write src tests examples benchmarks package.json tsconfig.json",
-    "format:check": "prettier --check src tests examples benchmarks package.json tsconfig.json"
+    "format:check": "prettier --check src tests examples benchmarks package.json tsconfig.json",
+    "lint": "oxlint --deny-warnings src tests examples benchmarks",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun test"
   },
   "devDependencies": {
     "@types/bun": "^1.3.0",
+    "oxlint": "1.96.0",
     "prettier": "3.9.6",
     "typescript": "~5.9.3"
   },

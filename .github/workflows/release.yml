@@ -35,8 +35,7 @@ jobs:
       - name: Check and pack
         run: |
           bun install --frozen-lockfile
-          bun run typecheck
-          bun test
+          bun run check
           npm install --global npm@12.2.3
           archive=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
           version=$(node -p "require('./package.json').version")
@@ -74,8 +73,12 @@ jobs:
             200)
               # A previous run may have published before GitHub created the release.
               checksum=$(openssl dgst -sha512 -binary "$ARCHIVE" | openssl base64 -A)
-              if [[ "$(jq -r '.dist.integrity' "$metadata")" != "sha512-$checksum" ]]; then
-                echo "::error::Version $VERSION already exists on npm with different contents."
+              published=$(jq -r '.dist.integrity' "$metadata")
+              if [[ "$published" != "sha512-$checksum" ]]; then
+                echo "::error::Version $VERSION is already published. The registry and build archive checksums differ."
+                echo "Registry: $published (commit $(jq -r '.gitHead // "unknown"' "$metadata"))"
+                echo "Build: sha512-$checksum (commit $GITHUB_SHA)"
+                echo "Use a new patch version to publish changed contents."
                 exit 1
               fi
               ;;
