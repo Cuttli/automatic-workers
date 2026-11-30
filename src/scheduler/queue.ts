@@ -10,6 +10,7 @@ export interface Job {
   request: JobRequest;
   resolve: (value: unknown) => void;
   reject: (reason: unknown) => void;
+  releaseKey?: () => void;
   bucket?: Bucket;
   previous?: Job;
   next?: Job;

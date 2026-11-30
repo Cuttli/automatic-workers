@@ -1,6 +1,6 @@
 export { multi_threaded } from "./decorators/multi_threaded.ts";
 export { mapWorkers } from "./tasks/mapWorkers.ts";
-export type { TaskOptions, TaskPriority } from "./scheduler/options.ts";
+export type { ScheduleOptions, TaskOptions, TaskPriority } from "./scheduler/options.ts";
 export { WorkerPool, type WorkerPoolOptions, type WorkerPoolStats } from "./scheduler/pool.ts";
 export { closeWorkers, configureWorkers, getWorkerStats } from "./scheduler/shared-pool.ts";
 export { schedule } from "./tasks/schedule.ts";

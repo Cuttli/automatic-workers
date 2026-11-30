@@ -11,6 +11,12 @@ export interface TaskOptions {
   signal?: AbortSignal;
 }
 
+/** Options for a single scheduled call. */
+export interface ScheduleOptions extends TaskOptions {
+  /** Serialize coordinator submissions sharing this string within the same pool. */
+  key?: string;
+}
+
 export function validateTaskOptions(options: TaskOptions): void {
   const { priority, signal } = options;
 

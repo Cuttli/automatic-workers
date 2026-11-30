@@ -1,7 +1,8 @@
 import { abortedTask, deserializeError } from "../errors/worker-errors.ts";
 import * as poolErrors from "../errors/pool-errors.ts";
 import { addAbortListener } from "node:events";
-import type { TaskOptions } from "../scheduler/options.ts";
+import { nestedKey } from "../errors/task-errors.ts";
+import type { ScheduleOptions } from "../scheduler/options.ts";
 import type { JobRequest, NestedRequest, NestedCancel, NestedReply } from "./protocol.ts";
 import { contexts, type JobScope } from "./job-context.ts";
 import { execute } from "./execute.ts";
@@ -19,8 +20,10 @@ export function receiveNestedReply(reply: NestedReply): void {
 
 export function submitNested(
   request: Omit<JobRequest, "id">,
-  options?: TaskOptions,
+  options?: ScheduleOptions,
 ): Promise<unknown> {
+  if (options?.key !== undefined) return Promise.reject(nestedKey());
+
   const context = contexts.getStore();
   const scope = context?.scope;
   const priority = options?.priority ?? context?.priority;

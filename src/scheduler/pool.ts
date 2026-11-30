@@ -1,7 +1,8 @@
 import * as poolErrors from "../errors/pool-errors.ts";
 import { availableParallelism } from "node:os";
 import type { JobRequest } from "../runtime/protocol.ts";
-import type { TaskOptions } from "./options.ts";
+import type { ScheduleOptions } from "./options.ts";
+import { KeyQueue } from "./key-queue.ts";
 import { WorkerLane } from "./worker-lane.ts";
 
 export type { TaskOptions } from "./options.ts";
@@ -63,6 +64,7 @@ export class WorkerPool {
   /** Configured limit on blocking jobs waiting for a thread. */
   readonly blockingMaxQueue: number;
 
+  private readonly keys = new KeyQueue();
   private readonly regular: WorkerLane;
   private blocking?: WorkerLane;
   private draining?: Promise<void>;
@@ -83,7 +85,7 @@ export class WorkerPool {
     );
     this.blockingMaxQueue = poolLimit("blockingMaxQueue", options.blockingMaxQueue ?? 1024, 0);
 
-    this.regular = new WorkerLane(this.size, this.maxQueue, (request, options) =>
+    this.regular = new WorkerLane(this.size, this.maxQueue, this.keys, (request, options) =>
       this.submitBlocking(request, options),
     );
   }
@@ -112,7 +114,7 @@ export class WorkerPool {
     method: string,
     args: unknown[],
     batch = false,
-    options?: TaskOptions,
+    options?: ScheduleOptions,
   ): Promise<unknown> {
     if (this.draining) return Promise.reject(poolErrors.poolClosed());
 
@@ -133,16 +135,22 @@ export class WorkerPool {
     className: string,
     method: string,
     args: unknown[],
-    options?: TaskOptions,
+    options?: ScheduleOptions,
   ): Promise<unknown> {
     if (this.draining) return Promise.reject(poolErrors.poolClosed());
 
     return this.submitBlocking({ module, className, method, args }, options);
   }
 
-  private submitBlocking(request: Omit<JobRequest, "id">, options?: TaskOptions): Promise<unknown> {
-    this.blocking ??= new WorkerLane(this.blockingSize, this.blockingMaxQueue, (child, options) =>
-      this.submitBlocking(child, options),
+  private submitBlocking(
+    request: Omit<JobRequest, "id">,
+    options?: ScheduleOptions,
+  ): Promise<unknown> {
+    this.blocking ??= new WorkerLane(
+      this.blockingSize,
+      this.blockingMaxQueue,
+      this.keys,
+      (child, options) => this.submitBlocking(child, options),
     );
 
     return this.blocking.submit({ ...request, blocking: true }, options);

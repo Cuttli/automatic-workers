@@ -1,9 +1,11 @@
+import type { KeyQueue } from "./key-queue.ts";
+import { invalidKey } from "../errors/task-errors.ts";
 import { serializeError } from "../errors/worker-errors.ts";
 import * as poolErrors from "../errors/pool-errors.ts";
 import { addAbortListener } from "node:events";
 
 import { type JobRequest, type NestedRequest, type NestedReply } from "../runtime/protocol.ts";
-import { validateTaskOptions, type TaskOptions } from "./options.ts";
+import { validateTaskOptions, type TaskOptions, type ScheduleOptions } from "./options.ts";
 import { JobQueue, type Job } from "./queue.ts";
 
 import { startThread, type Slot } from "./start-thread.ts";
@@ -15,6 +17,7 @@ export class WorkerLane {
   constructor(
     readonly size: number,
     readonly maxQueue: number,
+    private readonly keys: KeyQueue,
     private readonly submitBlocking: SubmitBlocking,
   ) {}
 
@@ -24,13 +27,18 @@ export class WorkerLane {
   private live = 0;
   private nextId = 1;
   private running = 0;
+  private waitingForKey = 0;
   private readonly queue = new JobQueue();
   private activeBatches = 0;
   private draining?: PromiseWithResolvers<void>;
   private dispatching = false;
 
   stats() {
-    return { running: this.running, queued: this.queue.size, workers: this.live };
+    return {
+      running: this.running,
+      queued: this.queue.size + this.waitingForKey,
+      workers: this.live,
+    };
   }
 
   availableWorkers(): number {
@@ -49,7 +57,7 @@ export class WorkerLane {
     }
   }
 
-  submit(request: Omit<JobRequest, "id">, options?: TaskOptions): Promise<unknown> {
+  submit(request: Omit<JobRequest, "id">, options?: ScheduleOptions): Promise<unknown> {
     return new Promise((resolve, reject) => {
       // Read user-provided getters once. A getter may abort the signal or
       // change its own value between validation and admission.
@@ -60,7 +68,13 @@ export class WorkerLane {
 
       if (signal?.aborted) throw signal.reason;
 
-      if (this.live >= this.size && !this.idle.size && this.queue.size >= this.maxQueue) {
+      const key = options?.key;
+      if (key !== undefined && typeof key !== "string") throw invalidKey();
+
+      let blocked = key !== undefined && this.keys.has(key);
+      const mustWait = blocked || (this.live >= this.size && !this.idle.size);
+
+      if (mustWait && this.queue.size + this.waitingForKey >= this.maxQueue) {
         throw poolErrors.queueFull(!!request.blocking, this.maxQueue);
       }
 
@@ -74,7 +88,12 @@ export class WorkerLane {
         // Register before linking the job. If the platform rejects the listener,
         // the promise rejects without consuming queue capacity.
         job.abortListener = addAbortListener(signal, () => {
-          if (!this.queue.remove(job)) return;
+          if (blocked) {
+            this.waitingForKey--;
+            job.abortListener?.[Symbol.dispose]();
+          } else if (!this.queue.remove(job)) return;
+
+          job.releaseKey?.();
 
           reject(signal.reason);
 
@@ -87,8 +106,20 @@ export class WorkerLane {
         }
       }
 
-      this.queue.push(job);
-      this.dispatch();
+      if (key !== undefined) {
+        job.releaseKey = this.keys.join(key, () => {
+          blocked = false;
+          this.waitingForKey--;
+          this.queue.push(job);
+          queueMicrotask(() => this.dispatch());
+        });
+      }
+
+      if (blocked) this.waitingForKey++;
+      else {
+        this.queue.push(job);
+        this.dispatch();
+      }
     });
   }
 
@@ -128,12 +159,14 @@ export class WorkerLane {
           job.reject(error);
 
           if (slot) this.release(slot);
+          else job.releaseKey?.();
         }
       }
 
       if (
         this.draining &&
         !this.activeBatches &&
+        !this.waitingForKey &&
         !this.queue.size &&
         this.idle.size === this.live
       ) {
@@ -156,6 +189,7 @@ export class WorkerLane {
 
   private clearJob(slot: Slot): void {
     if (slot.job) {
+      slot.job.releaseKey?.();
       delete slot.job;
       this.running--;
     }
@@ -259,7 +293,7 @@ export class WorkerLane {
 
   private fail(slot: Slot, error: unknown): void {
     slot.job?.reject(error);
-    this.clearJob(slot);
+    // Release the key on close, after the failed worker has actually stopped.
     this.stop(slot);
   }
 

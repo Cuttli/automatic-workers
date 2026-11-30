@@ -1,6 +1,6 @@
 import * as taskErrors from "../errors/task-errors.ts";
 import { methodTarget } from "../runtime/registry.ts";
-import { validateTaskOptions, type TaskOptions } from "../scheduler/options.ts";
+import { validateTaskOptions, type ScheduleOptions } from "../scheduler/options.ts";
 import { taskRunner } from "../scheduler/shared-pool.ts";
 
 /**
@@ -9,7 +9,7 @@ import { taskRunner } from "../scheduler/shared-pool.ts";
  *
  * @param method - The static method reference from the decorated class.
  * @param args - Its arguments in call order. Use an empty array for a method with no arguments.
- * @param options - Queue priority and an optional signal for cancelling work before dispatch.
+ * @param options - Optional FIFO key, queue priority, and signal for cancelling work before dispatch.
  * @returns A promise for the method's result. A full queue rejects the submission.
  * @example
  * ```ts
@@ -19,7 +19,7 @@ import { taskRunner } from "../scheduler/shared-pool.ts";
 export async function schedule<Args extends unknown[], Result>(
   method: (...args: Args) => Result,
   args: Readonly<NoInfer<Args>>,
-  options: TaskOptions = {},
+  options: ScheduleOptions = {},
 ): Promise<Awaited<Result>> {
   validateTaskOptions(options);
 

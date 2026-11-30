@@ -36,6 +36,16 @@ export function unregisteredScheduleMethod() {
   );
 }
 
+export function invalidKey() {
+  return new TypeError("The scheduling key must be a string.");
+}
+
+export function nestedKey() {
+  return new Error(
+    "Submit keyed work from the coordinator. A nested job could wait on its own parent.",
+  );
+}
+
 export function invalidPriority() {
   return new TypeError('Task priority must be "high", "normal", or "low".');
 }

@@ -25,6 +25,61 @@ function release(gate: Int32Array) {
 describe("job scheduling", () => {
   afterEach(() => closeWorkers());
 
+  test("same-key jobs keep FIFO across lanes and priorities while other keys can run", async () => {
+    configureWorkers({ size: 2, blockingSize: 1 });
+    const gate = shared(2);
+    const counter = shared();
+    const held = schedule(SchedulingJobs.hold, [gate], { key: "a" });
+
+    try {
+      await entered(gate);
+
+      const first = schedule(SchedulingJobs.recordSync, [counter], { key: "a", priority: "low" });
+      const second = schedule(SchedulingJobs.record, [counter], { key: "a", priority: "high" });
+
+      expect(await schedule(SchedulingJobs.record, [counter], { key: "b" })).toBe(0);
+      expect(getWorkerStats().blocking.queued).toBe(1);
+
+      const closing = closeWorkers();
+      release(gate);
+      expect(await Promise.all([first, second])).toEqual([1, 2]);
+      await closing;
+    } finally {
+      release(gate);
+      await held;
+    }
+  });
+
+  test("cancelling a same-key waiter frees queue capacity and a failed job releases its key", async () => {
+    configureWorkers({ size: 2, maxQueue: 1 });
+    const gate = shared(2);
+    const counter = shared();
+    const held = schedule(SchedulingJobs.hold, [gate], { key: "a" });
+
+    try {
+      await entered(gate);
+      const controller = new AbortController();
+      const waiting = schedule(SchedulingJobs.record, [counter], {
+        key: "a",
+        signal: controller.signal,
+      });
+
+      await expect(schedule(SchedulingJobs.record, [counter], { key: "a" })).rejects.toThrow(
+        "queue is full",
+      );
+      controller.abort();
+      await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+
+      const failed = schedule(SchedulingJobs.record, [null as unknown as Int32Array], { key: "a" });
+      release(gate);
+      await expect(failed).rejects.toThrow();
+      expect(await schedule(SchedulingJobs.record, [counter], { key: "a" })).toBe(0);
+    } finally {
+      release(gate);
+      await held;
+    }
+  });
+
   test("a busy parent can use a newly freed worker on its next nested call", async () => {
     configureWorkers({ size: 2 });
 

@@ -37,6 +37,12 @@ if (import.meta.main) await App.main();
 
 ## Scheduling
 
+Pass a string key to `schedule` when calls must finish in submission order, for example
+`schedule(App.updateBalance, [change], { key: accountId })`. Calls with the same key
+take turns across regular and blocking workers in the same pool, even with different
+priorities. Other keys can run concurrently. Submit keyed jobs from the coordinator.
+Each waiting job counts toward its lane’s queue limit and can be cancelled before it starts.
+
 - Use `spawn_blocking(App.compress, bytes)` to run a synchronous static method in the separate blocking pool. See the [compression example](examples/blocking.ts).
 - Use `schedule(App.hashFile, [path], { priority: "high" })` to give a job priority. The choices are `high`, `normal` and `low`. Pass an `AbortSignal` as `signal` to cancel queued work. Jobs already running finish normally.
 - Call `configureWorkers({ size: 4, blockingSize: 2 })` before submitting jobs to set thread limits. `getWorkerStats()` shows how many jobs are running or waiting in each pool.
