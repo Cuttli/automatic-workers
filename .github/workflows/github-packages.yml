@@ -37,12 +37,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName
-          base=https://registry.npmjs.org/automatic-workers
-          curl -fsS --retry 3 "$base/$VERSION" -o manifest.json
-          curl -fsS --retry 3 "$base/-/automatic-workers-$VERSION.tgz" -o release.tgz
-          checksum=$(openssl dgst -sha512 -binary release.tgz | openssl base64 -A)
-          test "$(jq -r '.dist.integrity' manifest.json)" = "sha512-$checksum"
+          asset="automatic-workers-$VERSION.tgz"
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets > release.json
+          if jq -e --arg name "$asset" '.assets[] | select(.name == $name)' release.json >/dev/null; then
+            gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$asset"
+            mv "$asset" release.tgz
+            integrity=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name) | .digest' release.json)
+            test "$integrity" = "sha256:$(sha256sum release.tgz | cut -d' ' -f1)"
+          else
+            # Older releases have no attached archive. npm can briefly serve 404 after publishing.
+            base=https://registry.npmjs.org/automatic-workers
+            fetch() {
+              curl --fail --show-error --silent --retry 8 --retry-all-errors --retry-delay 5 \
+                --connect-timeout 5 --max-time 20 --write-out 'HTTP %{http_code} %{url_effective}\n' "$1" -o "$2"
+            }
+            fetch "$base/$VERSION" manifest.json
+            fetch "$(jq -er '.dist.tarball' manifest.json)" release.tgz
+            checksum=$(openssl dgst -sha512 -binary release.tgz | openssl base64 -A)
+            test "$(jq -r '.dist.integrity' manifest.json)" = "sha512-$checksum"
+          fi
           tar -xzf release.tgz
           cd package
           test "$(node -p "require('./package.json').version")" = "$VERSION"

@@ -100,7 +100,7 @@ jobs:
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             flags=()
             if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
-            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${flags[@]}"
+            gh release create "$TAG" "$ARCHIVE" --verify-tag --title "$TAG" --generate-notes "${flags[@]}"
           fi
 
   github-packages:
