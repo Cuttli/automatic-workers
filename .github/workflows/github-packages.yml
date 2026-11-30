@@ -21,7 +21,7 @@ jobs:
   mirror:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     concurrency: github-package-${{ inputs.version }}
     steps:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -39,6 +39,22 @@ jobs:
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
           asset="automatic-workers-$VERSION.tgz"
           gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json assets > release.json
+          # A successful npm upload may still be under automated review.
+          base=https://registry.npmjs.org/automatic-workers
+          for attempt in {1..33}; do
+            status=$(curl -sS --retry 2 --max-time 10 -o manifest.json -w '%{http_code}' "$base/$VERSION")
+            case "$status" in
+              200) break ;;
+              404)
+                if [[ "$attempt" == 33 ]]; then
+                  echo "::error::npm has not made $VERSION available. Once published, rerun only Publish to GitHub Packages."
+                  exit 1
+                fi
+                sleep 30
+                ;;
+              *) echo "::error::npm returned HTTP $status for $VERSION"; exit 1 ;;
+            esac
+          done
           if jq -e --arg name "$asset" '.assets[] | select(.name == $name)' release.json >/dev/null; then
             gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$asset"
             mv "$asset" release.tgz
@@ -46,16 +62,14 @@ jobs:
             test "$integrity" = "sha256:$(sha256sum release.tgz | cut -d' ' -f1)"
           else
             # Older releases have no attached archive. npm can briefly serve 404 after publishing.
-            base=https://registry.npmjs.org/automatic-workers
             fetch() {
               curl --fail --show-error --silent --retry 8 --retry-all-errors --retry-delay 5 \
                 --connect-timeout 5 --max-time 20 --write-out 'HTTP %{http_code} %{url_effective}\n' "$1" -o "$2"
             }
-            fetch "$base/$VERSION" manifest.json
             fetch "$(jq -er '.dist.tarball' manifest.json)" release.tgz
-            checksum=$(openssl dgst -sha512 -binary release.tgz | openssl base64 -A)
-            test "$(jq -r '.dist.integrity' manifest.json)" = "sha512-$checksum"
           fi
+          checksum=$(openssl dgst -sha512 -binary release.tgz | openssl base64 -A)
+          test "$(jq -r '.dist.integrity' manifest.json)" = "sha512-$checksum"
           tar -xzf release.tgz
           cd package
           test "$(node -p "require('./package.json').version")" = "$VERSION"
