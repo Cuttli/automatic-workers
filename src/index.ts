@@ -5,3 +5,4 @@ export { WorkerPool, type WorkerPoolOptions, type WorkerPoolStats } from "./sche
 export { closeWorkers, configureWorkers, getWorkerStats } from "./scheduler/shared-pool.ts";
 export { schedule } from "./tasks/schedule.ts";
 export { spawnBlocking, spawnBlocking as spawn_blocking } from "./tasks/spawn_blocking.ts";
+export { Mutex, type MutexGuard, type MutexHandle } from "./sync/mutex.ts";

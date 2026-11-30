@@ -52,6 +52,41 @@ Each waiting job counts toward its lane’s queue limit and can be cancelled bef
 - Call `configureWorkers({ size: 4, blockingSize: 2 })` before submitting jobs to set thread limits. `getWorkerStats()` shows how many jobs are running or waiting in each pool.
 - Use `await closeWorkers()` to finish accepted jobs and shut down the workers.
 
+## Shared values
+
+Create a mutex once and pass its handle to each worker that needs the same value.
+
+```ts
+import { Mutex, multi_threaded, type MutexHandle } from "automatic-workers";
+
+@multi_threaded
+class Counter {
+  static async increment(handle: MutexHandle<number>) {
+    const counter = Mutex.from(handle);
+    return counter.WithLock((guard) => ++guard.value);
+  }
+}
+
+if (import.meta.main) {
+  const counter = Mutex.new(0);
+  await Promise.all([Counter.increment(counter.handle), Counter.increment(counter.handle)]);
+  console.log(await counter.WithLock((guard) => guard.value)); // 2
+}
+```
+
+`WithLock` waits asynchronously, then gives its synchronous callback a local snapshot.
+Returning commits it and unlocks. Throwing before a commit discards the edits. Call
+`counter.release()` inside the callback to commit early. Later edits to that snapshot stay local.
+
+Values must support Bun’s `node:v8` serialization. Each mutex reserves an 8-byte header
+plus space for the serialized value (at least 64 bytes by default). For growing values,
+choose a capacity at creation, e.g. `Mutex.new({ items: [] as string[] }, { capacityBytes: 4096 })`.
+Keep large data and asynchronous work outside the critical section.
+
+Acquisition times out after 5 seconds by default. Override with `WithLock(fn, { timeoutMs })`.
+If a worker dies holding a mutex, waiters time out. Create a fresh mutex from a known-good
+value and distribute its new handle to recover.
+
 ## Where a call runs
 
 | Call from the app | Where it runs | Follow the code |
