@@ -1,6 +1,6 @@
 {
   "name": "automatic-workers",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A Bun worker pool for decorated TypeScript methods and parallel maps",
   "author": "Tomaxikz",
   "license": "MIT",

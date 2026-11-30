@@ -1,18 +1,14 @@
 # automatic-workers
 
-**0.1.0** · TypeScript 5.9.3 · Bun 1.4.6-canary.1 · Tested on Linux x86_64
+**0.1.1** · TypeScript 5.9.3 · Bun 1.4.6-canary.1 · Tested on Linux x86_64
 
 Run TypeScript jobs on Bun worker threads. Put `@multi_threaded` on your class once. Each call to a public static async method becomes a job, and the pool picks a worker for it.
 
 ## Install
 
-To install from this checkout, run `bun pm pack`, then install the archive in your app.
-
 ```sh
-bun install /path/to/automatic-workers-0.1.0.tgz
+bun install automatic-workers
 ```
-
-Once published to npm, use `bun install automatic-workers@0.1.0`.
 
 ## Usage
 
