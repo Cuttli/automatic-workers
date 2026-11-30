@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { closeWorkers, configureWorkers, mapWorkers, schedule } from "automatic-workers";
+import {
+  closeWorkers,
+  configureWorkers,
+  getWorkerStats,
+  mapWorkers,
+  schedule,
+} from "automatic-workers";
 import { BlockingJobs } from "./fixtures/blocking-jobs.ts";
 import { SchedulingJobs } from "./fixtures/scheduling-jobs.ts";
 
@@ -160,6 +166,57 @@ describe("job scheduling", () => {
     }
 
     expect(await started).toBe("completed");
+  });
+
+  test("a map can finish on one free worker with no waiting capacity", async () => {
+    configureWorkers({ size: 2, maxQueue: 0 });
+
+    const gate = shared(2);
+    const held = SchedulingJobs.hold(gate);
+    const counter = shared();
+
+    try {
+      await entered(gate);
+
+      const inputs = Array.from({ length: 8 }, () => counter);
+      expect(await mapWorkers(SchedulingJobs.record, inputs)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+      expect(getWorkerStats().regular.queued).toBe(0);
+    } finally {
+      release(gate);
+      await held;
+    }
+  });
+
+  test("a map waiting behind busy workers uses one queue slot and expands after they finish", async () => {
+    configureWorkers({ size: 2, maxQueue: 1 });
+
+    const heldGate = shared(2);
+    const firstGate = shared(2);
+    const restGate = shared(2);
+    const held = [SchedulingJobs.hold(heldGate), SchedulingJobs.hold(heldGate)];
+    const gates = [firstGate, restGate, restGate, restGate];
+    const mapped = mapWorkers(SchedulingJobs.hold, gates);
+
+    // Observe rejection immediately while the gates are closed.
+    const settled = Promise.allSettled([mapped]);
+
+    try {
+      expect(getWorkerStats().regular.queued).toBe(1);
+      release(heldGate);
+      await Promise.all(held);
+      await entered(firstGate);
+
+      release(firstGate);
+      await entered(restGate);
+      expect(getWorkerStats().regular.running).toBe(2);
+      release(restGate);
+      expect(await mapped).toEqual(gates.map(() => "completed"));
+    } finally {
+      for (const gate of [heldGate, firstGate, restGate]) release(gate);
+
+      await Promise.allSettled(held);
+      await settled;
+    }
   });
 
   test("ordered maps accept scheduling options and aborting a queued map prevents its work", async () => {

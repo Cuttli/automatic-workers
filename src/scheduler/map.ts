@@ -12,6 +12,7 @@ export function registerMapper(method: Function, mapper: Mapper): void {
 /**
  * Apply a decorated async method to each input. Free workers claim more chunks
  * as they finish, and the returned values follow the original input order.
+ * A top-level map uses one queue slot when it must wait for its first worker.
  *
  * @param method - A static async method taking one input per call.
  * @param inputs - The items to process. Keep input objects stable until the map settles.
@@ -60,66 +61,77 @@ export async function scheduleMap(
   // Elapsed time includes cloning and queueing, both of which affect responsiveness.
   const targetMs = 8;
 
-  async function distribute(run: WorkerPool["run"]) {
+  function distribute(run: WorkerPool["run"], availableWorkers?: () => number) {
+    const done = Promise.withResolvers<unknown[]>();
     let next = 0;
+    let active = 0;
     let inFlightItems = 0;
     let failed = false;
 
-    async function consume(): Promise<void> {
-      // Start with a single sample per lane. An unexpectedly expensive first item
-      // cannot strand its neighbors on the same worker before we know their cost.
-      let chunkSize = 1;
+    function dispatch(chunkSize: number): void {
+      // Keep one submission in the scheduler queue when all workers are
+      // busy. Additional chunks must have somewhere to run immediately.
+      while (!failed && next < items.length && active < width) {
+        if (active > 0 && availableWorkers?.() === 0) break;
 
-      try {
-        while (!failed && next < items.length) {
-          signal?.throwIfAborted();
+        const start = next;
+        const remaining = items.length - start;
+        const fairShare = Math.ceil((remaining + inFlightItems) / width);
+        next += Math.min(chunkSize, fairShare, remaining);
 
-          const start = next;
-          const remaining = items.length - start;
-          // Other lanes already have work. Count those items when dividing the
-          // tail, or successive claims keep splitting the same tail into tiny messages.
-          const fairShare = Math.ceil((remaining + inFlightItems) / width);
+        const chunk = items.slice(start, next);
+        active++;
+        inFlightItems += chunk.length;
+        void runChunk(start, chunk);
 
-          next += Math.min(chunkSize, fairShare, remaining);
-
-          const chunk = items.slice(start, next);
-
-          inFlightItems += chunk.length;
-
-          const started = performance.now();
-          const values = (await run(
-            module,
-            className,
-            method,
-            chunk,
-            true,
-            taskOptions,
-          )) as unknown[];
-
-          inFlightItems -= chunk.length;
-
-          const elapsed = Math.max(0.01, performance.now() - started);
-
-          // Cheap items amortize IPC in growing batches. A slow batch immediately
-          // trims the next claim. Limit growth when consecutive inputs differ.
-          chunkSize = Math.max(
-            1,
-            Math.min(chunk.length * 2, Math.round((chunk.length * targetMs) / elapsed)),
-          );
-
-          for (let i = 0; i < values.length; i++) results[start + i] = values[i];
-        }
-      } catch (error) {
-        failed = true;
-        throw error;
+        // An additional worker samples one item before growing its batches.
+        chunkSize = 1;
       }
     }
 
-    // Only width chunks may be outstanding. Completions pull more work without
-    // enqueuing the whole collection or allowing a slow chunk to stall the rest.
-    await Promise.all(Array.from({ length: width }, consume));
+    async function runChunk(start: number, chunk: unknown[]): Promise<void> {
+      try {
+        signal?.throwIfAborted();
 
-    return results;
+        const started = performance.now();
+        const values = (await run(
+          module,
+          className,
+          method,
+          chunk,
+          true,
+          taskOptions,
+        )) as unknown[];
+        const elapsed = Math.max(0.01, performance.now() - started);
+
+        active--;
+        inFlightItems -= chunk.length;
+
+        if (failed) return;
+
+        for (let i = 0; i < values.length; i++) results[start + i] = values[i];
+
+        if (next === items.length) {
+          if (active === 0) done.resolve(results);
+
+          return;
+        }
+
+        const nextSize = Math.max(
+          1,
+          Math.min(chunk.length * 2, Math.round((chunk.length * targetMs) / elapsed)),
+        );
+
+        dispatch(nextSize);
+      } catch (error) {
+        failed = true;
+        done.reject(error);
+      }
+    }
+
+    dispatch(1);
+
+    return done.promise;
   }
 
   // An accepted top-level map can keep submitting chunks while its pool drains.

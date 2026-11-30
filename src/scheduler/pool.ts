@@ -177,10 +177,12 @@ export class WorkerPool {
 
   /**
    * Group submissions so a concurrent close waits for the operation to finish.
-   * @param operation - Receives a run function that accepts jobs until the callback settles.
+   * @param operation - Receives a scoped submitter and a function reporting how many regular jobs can start immediately.
    * @returns A promise for the callback's result.
    */
-  async withBatch<T>(operation: (run: WorkerPool["run"]) => Promise<T>): Promise<T> {
+  async withBatch<T>(
+    operation: (run: WorkerPool["run"], availableWorkers: () => number) => Promise<T>,
+  ): Promise<T> {
     if (this.draining) throw new Error("Worker pool is closed");
 
     this.activeBatches++;
@@ -188,11 +190,14 @@ export class WorkerPool {
     let active = true;
 
     try {
-      return await operation((module, className, method, args, batch, options) => {
-        if (!active) return Promise.reject(new Error("Worker batch has finished"));
+      return await operation(
+        (module, className, method, args, batch, options) => {
+          if (!active) return Promise.reject(new Error("Worker batch has finished"));
 
-        return this.submit({ module, className, method, args, batch }, options);
-      });
+          return this.submit({ module, className, method, args, batch }, options);
+        },
+        () => (this.queue.size ? 0 : this.idle.size + this.size - this.live),
+      );
     } finally {
       // The callback may retain its submitter. Its permission expires when the
       // operation settles, including when it throws before submitting any jobs.
