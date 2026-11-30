@@ -1,0 +1,100 @@
+name: Publish release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: canary
+
+      - name: Check and pack
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
+          npm install --global npm@12.2.3
+          archive=$(npm pack --silent --pack-destination "$RUNNER_TEMP")
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA" || {
+              echo "::error::Tag $tag already points to another commit."
+              exit 1
+            }
+          fi
+          echo "ARCHIVE=$RUNNER_TEMP/$archive" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Test the installable archive
+        run: |
+          app=$(mktemp -d)
+          cd "$app"
+          echo '{"name":"release-smoke-test","private":true}' > package.json
+          bun install "$ARCHIVE"
+          cp node_modules/automatic-workers/examples/main.ts .
+          bun main.ts
+
+      - name: Publish exact archive to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          metadata="$RUNNER_TEMP/npm-version.json"
+          status=$(curl -sS --retry 3 -o "$metadata" -w '%{http_code}' \
+            "https://registry.npmjs.org/automatic-workers/$VERSION")
+          case "$status" in
+            404)
+              dist_tag=latest
+              if [[ "$VERSION" == *-* ]]; then dist_tag=next; fi
+              npm publish "$ARCHIVE" --access public --tag "$dist_tag"
+              ;;
+            200)
+              # A previous run may have published before GitHub created the release.
+              checksum=$(openssl dgst -sha512 -binary "$ARCHIVE" | openssl base64 -A)
+              if [[ "$(jq -r '.dist.integrity' "$metadata")" != "sha512-$checksum" ]]; then
+                echo "::error::Version $VERSION already exists on npm with different contents."
+                exit 1
+              fi
+              ;;
+            *) echo "::error::npm registry returned HTTP $status."; exit 1 ;;
+          esac
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! git show-ref --verify --quiet "refs/tags/$TAG"; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" -f "sha=$GITHUB_SHA" --silent
+          fi
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            flags=()
+            if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease); fi
+            gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes "${flags[@]}"
+          fi
