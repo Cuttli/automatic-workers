@@ -12,6 +12,8 @@ type Thread = Worker & Pick<Bun.Worker, "ref" | "unref">;
 export interface Slot {
   worker: Thread;
   stopping: boolean;
+  idleSince?: number;
+  retired?: boolean;
   hasCapacityHint?: boolean;
   children?: Map<number, { parentJobId: number; controller: AbortController }>;
   job?: Job;

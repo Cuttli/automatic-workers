@@ -40,6 +40,9 @@ export interface WorkerPoolOptions {
 
   /** Maximum waiting blocking jobs, independent of the regular queue. Defaults to 1024. */
   blockingMaxQueue?: number;
+
+  /** Retire unused workers after this many milliseconds. Defaults to 30 seconds. Set to 0 to keep workers warm. */
+  idleTimeoutMs?: number;
 }
 
 function poolLimit(name: string, value: number, minimum: number): number {
@@ -64,6 +67,8 @@ export class WorkerPool {
   /** Configured limit on blocking jobs waiting for a thread. */
   readonly blockingMaxQueue: number;
 
+  readonly idleTimeoutMs: number;
+
   private readonly keys = new KeyQueue();
   private readonly regular: WorkerLane;
   private blocking?: WorkerLane;
@@ -85,8 +90,14 @@ export class WorkerPool {
     );
     this.blockingMaxQueue = poolLimit("blockingMaxQueue", options.blockingMaxQueue ?? 1024, 0);
 
-    this.regular = new WorkerLane(this.size, this.maxQueue, this.keys, (request, options) =>
-      this.submitBlocking(request, options),
+    this.idleTimeoutMs = poolLimit("idleTimeoutMs", options.idleTimeoutMs ?? 30_000, 0);
+
+    this.regular = new WorkerLane(
+      this.size,
+      this.maxQueue,
+      this.idleTimeoutMs,
+      this.keys,
+      (request, options) => this.submitBlocking(request, options),
     );
   }
 
@@ -149,6 +160,7 @@ export class WorkerPool {
     this.blocking ??= new WorkerLane(
       this.blockingSize,
       this.blockingMaxQueue,
+      this.idleTimeoutMs,
       this.keys,
       (child, options) => this.submitBlocking(child, options),
     );

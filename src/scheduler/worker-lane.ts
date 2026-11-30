@@ -17,6 +17,7 @@ export class WorkerLane {
   constructor(
     readonly size: number,
     readonly maxQueue: number,
+    private readonly idleTimeoutMs: number,
     private readonly keys: KeyQueue,
     private readonly submitBlocking: SubmitBlocking,
   ) {}
@@ -24,6 +25,8 @@ export class WorkerLane {
   private spareCapacity?: Int32Array;
 
   private readonly idle = new Set<Slot>();
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private retiring = 0;
   private live = 0;
   private nextId = 1;
   private running = 0;
@@ -74,7 +77,10 @@ export class WorkerLane {
       let blocked = key !== undefined && this.keys.has(key);
       const mustWait = blocked || (this.live >= this.size && !this.idle.size);
 
-      if (mustWait && this.queue.size + this.waitingForKey >= this.maxQueue) {
+      if (
+        mustWait &&
+        this.queue.size + this.waitingForKey >= this.maxQueue + (blocked ? 0 : this.retiring)
+      ) {
         throw poolErrors.queueFull(!!request.blocking, this.maxQueue);
       }
 
@@ -128,6 +134,7 @@ export class WorkerLane {
    * @returns A promise that resolves once accepted work finishes and the threads close.
    */
   close(): Promise<void> {
+    clearTimeout(this.idleTimer);
     this.draining ??= Promise.withResolvers<void>();
     this.dispatch();
 
@@ -199,7 +206,41 @@ export class WorkerLane {
     this.clearJob(slot);
     this.idle.add(slot);
 
-    if (!this.queue.size && !this.draining) slot.worker.unref();
+    if (!this.queue.size && !this.draining) {
+      slot.worker.unref();
+
+      if (this.idleTimeoutMs) {
+        slot.idleSince = performance.now();
+        this.scheduleIdleSweep(this.idleTimeoutMs);
+      }
+    }
+  }
+
+  // One unreferenced timer serves the entire lane. Reused workers leave the idle
+  // set during dispatch and get a fresh timestamp when their next job finishes.
+  private scheduleIdleSweep(delay: number): void {
+    if (this.idleTimer) return;
+
+    this.idleTimer = setTimeout(
+      () => {
+        this.idleTimer = undefined;
+        const now = performance.now();
+
+        for (const slot of this.idle) {
+          const remaining = this.idleTimeoutMs - (now - (slot.idleSince ?? now));
+
+          if (remaining > 0) {
+            this.scheduleIdleSweep(remaining);
+            break;
+          }
+
+          slot.retired = true;
+          this.retiring++;
+          this.stop(slot);
+        }
+      },
+      Math.min(Math.ceil(delay), 2_147_483_647),
+    ).unref();
   }
 
   private stop(slot: Slot): void {
@@ -310,6 +351,7 @@ export class WorkerLane {
         this.cancelChildren(slot);
         this.idle.delete(slot);
         slot.stopping = true;
+        if (slot.retired) this.retiring--;
         this.live--;
         this.dispatch();
       },

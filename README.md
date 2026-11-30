@@ -37,6 +37,10 @@ if (import.meta.main) await App.main();
 
 ## Scheduling
 
+Both pools retire workers after 30 seconds idle. The next job starts a worker on demand.
+Set `idleTimeoutMs` in `configureWorkers` to tune the delay, or use `0` to keep workers warm.
+Worker-local caches and static fields are recreated when a worker restarts.
+
 Pass a string key to `schedule` when calls must finish in submission order, for example
 `schedule(App.updateBalance, [change], { key: accountId })`. Calls with the same key
 take turns across regular and blocking workers in the same pool, even with different
