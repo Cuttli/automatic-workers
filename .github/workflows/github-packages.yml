@@ -1,0 +1,81 @@
+name: Publish to GitHub Packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Exact version already published on npm and released on GitHub
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  mirror:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: github-package-${{ inputs.version }}
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '26'
+          registry-url: https://npm.pkg.github.com
+          scope: '@cuttli'
+          package-manager-cache: false
+
+      - name: Prepare the scoped package from the released npm archive
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json tagName
+          base=https://registry.npmjs.org/automatic-workers
+          curl -fsS --retry 3 "$base/$VERSION" -o manifest.json
+          curl -fsS --retry 3 "$base/-/automatic-workers-$VERSION.tgz" -o release.tgz
+          checksum=$(openssl dgst -sha512 -binary release.tgz | openssl base64 -A)
+          test "$(jq -r '.dist.integrity' manifest.json)" = "sha512-$checksum"
+          tar -xzf release.tgz
+          cd package
+          test "$(node -p "require('./package.json').version")" = "$VERSION"
+          npm pkg set name=@cuttli/automatic-workers
+          sed -i 's/from "automatic-workers"/from "@cuttli\/automatic-workers"/g' README.md examples/*.ts benchmarks/*.ts
+          scoped=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP")
+          echo "ARCHIVE=$RUNNER_TEMP/$scoped" >> "$GITHUB_ENV"
+
+      - name: Publish the repository-linked package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          registry=https://npm.pkg.github.com
+          metadata="$RUNNER_TEMP/github-package.json"
+          status=$(curl -sS --retry 3 -o "$metadata" -w '%{http_code}' \
+            -H "Authorization: Bearer $NODE_AUTH_TOKEN" "$registry/@cuttli%2fautomatic-workers")
+          case "$status" in
+            200)
+              if jq -e --arg v "$VERSION" '.versions | has($v)' "$metadata" >/dev/null; then
+                checksum=$(openssl dgst -sha512 -binary "$ARCHIVE" | openssl base64 -A)
+                test "$(jq -r --arg v "$VERSION" '.versions[$v].dist.integrity' "$metadata")" = "sha512-$checksum"
+                exit 0
+              fi
+              ;;
+            404) ;;
+            *) echo "::error::GitHub Packages returned HTTP $status"; exit 1 ;;
+          esac
+          # Keep the latest GitHub release as the default install during backfills.
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          tag=backfill
+          if [[ "v$VERSION" == "$latest" ]]; then tag=latest
+          elif [[ "$VERSION" == *-* ]]; then tag=next
+          fi
+          npm publish "$ARCHIVE" --ignore-scripts --registry="$registry" --tag "$tag"

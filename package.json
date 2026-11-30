@@ -1,6 +1,6 @@
 {
   "name": "automatic-workers",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A Bun worker pool for decorated TypeScript methods and parallel maps",
   "author": "Tomaxikz",
   "license": "MIT",
@@ -40,7 +40,7 @@
     "@types/bun": "^1.3.0",
     "oxlint": "1.96.0",
     "prettier": "3.9.6",
-    "typescript": "~5.9.3"
+    "typescript": "7.0.2"
   },
   "prettier": {
     "printWidth": 100

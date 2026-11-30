@@ -1,6 +1,6 @@
 # automatic-workers
 
-**0.1.1** · TypeScript 5.9.3 · Bun 1.4.6-canary.1 · Tested on Linux x86_64
+**0.1.2** · TypeScript 7.0.2 · Bun 1.4.6-canary.1 · Tested on Linux x86_64
 
 Run TypeScript jobs on Bun worker threads. Put `@multi_threaded` on your class once. Each call to a public static async method becomes a job, and the pool picks a worker for it.
 
