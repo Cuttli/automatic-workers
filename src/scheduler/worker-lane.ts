@@ -1,0 +1,290 @@
+import { addAbortListener } from "node:events";
+
+import {
+  serializeError,
+  type JobRequest,
+  type NestedRequest,
+  type NestedReply,
+} from "../runtime/protocol.ts";
+import { validateTaskOptions, type TaskOptions } from "./options.ts";
+import { JobQueue, type Job } from "./queue.ts";
+
+import { startThread, type Slot } from "./start-thread.ts";
+
+type SubmitBlocking = (request: Omit<JobRequest, "id">, options?: TaskOptions) => Promise<unknown>;
+
+/** Owns the threads, waiting queue and shutdown state for one kind of work. */
+export class WorkerLane {
+  constructor(
+    readonly size: number,
+    readonly maxQueue: number,
+    private readonly submitBlocking: SubmitBlocking,
+  ) {}
+
+  private spareCapacity?: Int32Array;
+
+  private readonly idle = new Set<Slot>();
+  private live = 0;
+  private nextId = 1;
+  private running = 0;
+  private readonly queue = new JobQueue();
+  private activeBatches = 0;
+  private draining?: PromiseWithResolvers<void>;
+  private dispatching = false;
+
+  stats() {
+    return { running: this.running, queued: this.queue.size, workers: this.live };
+  }
+
+  availableWorkers(): number {
+    return this.queue.size ? 0 : this.idle.size + this.size - this.live;
+  }
+
+  async withBatch<T>(operation: () => Promise<T>): Promise<T> {
+    this.activeBatches++;
+
+    try {
+      return await operation();
+    } finally {
+      this.activeBatches--;
+
+      if (this.draining) this.dispatch();
+    }
+  }
+
+  submit(request: Omit<JobRequest, "id">, options?: TaskOptions): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      // Read user-provided getters once. A getter may abort the signal or
+      // change its own value between validation and admission.
+      const priority = options === undefined ? request.priority : options.priority;
+      const signal = options?.signal;
+
+      if (options !== undefined) validateTaskOptions({ priority, signal });
+
+      if (signal?.aborted) throw signal.reason;
+
+      if (this.live >= this.size && !this.idle.size && this.queue.size >= this.maxQueue) {
+        throw new Error("Worker pool queue is full");
+      }
+
+      const job: Job = {
+        request: { ...request, id: this.nextId++, priority },
+        resolve,
+        reject,
+      };
+
+      if (signal) {
+        // Register before linking the job. If the platform rejects the listener,
+        // the promise rejects without consuming queue capacity.
+        job.abortListener = addAbortListener(signal, () => {
+          if (!this.queue.remove(job)) return;
+
+          reject(signal.reason);
+
+          if (this.draining) this.dispatch();
+        });
+
+        if (signal.aborted) {
+          job.abortListener[Symbol.dispose]();
+          throw signal.reason;
+        }
+      }
+
+      this.queue.push(job);
+      this.dispatch();
+    });
+  }
+
+  /**
+   * Drain this lane, then stop its workers.
+   * @returns A promise that resolves once accepted work finishes and the threads close.
+   */
+  close(): Promise<void> {
+    this.draining ??= Promise.withResolvers<void>();
+    this.dispatch();
+
+    return this.draining.promise;
+  }
+
+  private dispatch(): void {
+    // A getter on a submitted object can enqueue another job during postMessage.
+    if (this.dispatching) return;
+
+    this.dispatching = true;
+
+    try {
+      while (this.queue.size && (this.idle.size || this.live < this.size)) {
+        const job = this.queue.take();
+        let slot: Slot | undefined;
+
+        try {
+          slot = this.idle.values().next().value ?? this.spawn();
+          this.idle.delete(slot);
+          slot.job = job;
+          this.running++;
+          slot.worker.ref();
+          job.request.poolSize = this.size;
+          job.request.entryModule = Bun.main;
+          slot.worker.postMessage(job.request);
+        } catch (error) {
+          // A structured-clone failure affects only the submitted arguments.
+          job.reject(error);
+
+          if (slot) this.release(slot);
+        }
+      }
+
+      if (
+        this.draining &&
+        !this.activeBatches &&
+        !this.queue.size &&
+        this.idle.size === this.live
+      ) {
+        for (const slot of this.idle) this.stop(slot);
+
+        if (!this.live) this.draining.resolve();
+      }
+    } finally {
+      // Only the coordinator writes this hint, after queued jobs get first pick.
+      // A worker that sees capacity still asks us to reserve the actual slot.
+      if (this.spareCapacity) {
+        const available = Number(!this.queue.size && (this.idle.size > 0 || this.live < this.size));
+
+        if (this.spareCapacity[0] !== available) Atomics.store(this.spareCapacity, 0, available);
+      }
+
+      this.dispatching = false;
+    }
+  }
+
+  private clearJob(slot: Slot): void {
+    if (slot.job) {
+      delete slot.job;
+      this.running--;
+    }
+  }
+
+  private release(slot: Slot): void {
+    this.clearJob(slot);
+    this.idle.add(slot);
+
+    if (!this.queue.size && !this.draining) slot.worker.unref();
+  }
+
+  private stop(slot: Slot): void {
+    if (slot.stopping) return;
+
+    slot.stopping = true;
+    this.cancelChildren(slot);
+    this.idle.delete(slot);
+    slot.worker.ref();
+    slot.worker.terminate();
+  }
+
+  private cancelChildren(slot: Slot): void {
+    for (const child of slot.children?.values() ?? []) child.controller.abort();
+
+    slot.children?.clear();
+  }
+
+  private async routeNested(slot: Slot, message: NestedRequest): Promise<void> {
+    const { request, parentJobId } = message;
+    const id = request.id;
+    const owner = slot.job;
+    let response: NestedReply;
+    let controller: AbortController | undefined;
+    // Queuing a nested call behind its waiting ancestors can deadlock a full
+    // pool. Let the originating thread execute it whenever no lane is free.
+    const current = owner?.request.id === parentJobId;
+    const saturated = this.queue.size > 0 || (this.live >= this.size && !this.idle.size);
+
+    try {
+      if (request.blocking && !current) throw new Error("The originating worker job has finished");
+
+      if (owner?.request.blocking || (!request.blocking && (!current || saturated))) {
+        response = { kind: "nested-result", id, inline: true, args: request.args };
+
+        // Install the hint on the first fallback, so pools serving only top-level
+        // jobs never allocate shared memory or send it across a worker boundary.
+        if (current && saturated && !owner?.request.blocking && !slot.hasCapacityHint) {
+          this.spareCapacity ??= new Int32Array(
+            new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+          );
+          response.spareCapacity = this.spareCapacity;
+        }
+      } else {
+        // Work on a blocking thread stays there. In the other direction,
+        // explicit blocking calls must go through the dedicated lane's limits.
+        const priority = request.priority ?? owner?.request.priority;
+        let pending: Promise<unknown>;
+
+        if (request.blocking) {
+          controller = new AbortController();
+          slot.children ??= new Map();
+          slot.children.set(id, { parentJobId, controller });
+          pending = this.submitBlocking(request, { priority, signal: controller.signal });
+        } else {
+          pending = this.submit(request, { priority });
+        }
+
+        const value = await pending;
+
+        response = { kind: "nested-result", reply: { id, ok: true, value } };
+      }
+    } catch (error) {
+      response =
+        controller?.signal.aborted && error === controller.signal.reason
+          ? { kind: "nested-result", id, cancelled: true }
+          : { kind: "nested-result", reply: { id, ok: false, error: serializeError(error) } };
+    } finally {
+      if (controller) slot.children?.delete(id);
+    }
+
+    // Nested IDs are unique for this worker's lifetime. A detached child can
+    // still settle its original promise after the worker accepts a new job.
+    if (slot.stopping) return;
+
+    try {
+      slot.worker.postMessage(response);
+
+      if ("inline" in response && response.spareCapacity) slot.hasCapacityHint = true;
+    } catch (error) {
+      try {
+        slot.worker.postMessage({
+          kind: "nested-result",
+          reply: { id, ok: false, error: serializeError(error) },
+        } satisfies NestedReply);
+      } catch (deliveryError) {
+        if (slot.job === owner) this.fail(slot, deliveryError);
+      }
+    }
+  }
+
+  private fail(slot: Slot, error: unknown): void {
+    slot.job?.reject(error);
+    this.clearJob(slot);
+    this.stop(slot);
+  }
+
+  private spawn(): Slot {
+    const slot = startThread({
+      nested: (slot, message) => this.routeNested(slot, message),
+      failed: (slot, error) => this.fail(slot, error),
+      finished: (slot) => {
+        this.release(slot);
+        this.dispatch();
+      },
+      closed: (slot) => {
+        this.clearJob(slot);
+        this.cancelChildren(slot);
+        this.idle.delete(slot);
+        slot.stopping = true;
+        this.live--;
+        this.dispatch();
+      },
+    });
+
+    this.live++;
+    return slot;
+  }
+}

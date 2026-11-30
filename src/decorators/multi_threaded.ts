@@ -1,4 +1,5 @@
-import { registerMapper, scheduleMap } from "./scheduler/map.ts";
+import { registerMapper } from "../tasks/mapWorkers.ts";
+import { scheduleMap } from "../scheduler/map.ts";
 import {
   moduleKey,
   originalWorkerMethod,
@@ -6,8 +7,8 @@ import {
   registerWorkerClass,
   registerWorkerMethod,
   workerRuntime,
-} from "./runtime/registry.ts";
-import { taskRunner } from "./tasks.ts";
+} from "../runtime/registry.ts";
+import { taskRunner } from "../scheduler/shared-pool.ts";
 
 type Method<This, Args extends unknown[], Result> = (this: This, ...args: Args) => Promise<Result>;
 type Context<This, Args extends unknown[], Result> = ClassMethodDecoratorContext<

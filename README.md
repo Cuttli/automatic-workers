@@ -46,6 +46,18 @@ if (import.meta.main) await App.main();
 - Call `configureWorkers({ size: 4, blockingSize: 2 })` before submitting jobs to set thread limits. `getWorkerStats()` shows how many jobs are running or waiting in each pool.
 - Use `await closeWorkers()` to finish accepted jobs and shut down the workers.
 
+## Where a call runs
+
+| Call from the app | Where it runs | Follow the code |
+| --- | --- | --- |
+| Direct call to `main()` or a synchronous static helper | On the caller | [Class decorator](src/decorators/multi_threaded.ts) |
+| Direct call to a decorated async helper | Regular worker pool | [Class decorator](src/decorators/multi_threaded.ts) |
+| `spawn_blocking(App.compress, bytes)` | Blocking worker pool | [Blocking tasks](src/tasks/spawn_blocking.ts) |
+| `schedule(method, args, options)` | Regular pool for async methods, blocking pool for synchronous methods | [Scheduled tasks](src/tasks/schedule.ts) |
+| `mapWorkers(method, inputs)` | Regular pool, in chunks | [Map tasks](src/tasks/mapWorkers.ts) |
+
+The [pool](src/scheduler/pool.ts) chooses the lane. Each [lane](src/scheduler/worker-lane.ts) owns its queue and threads. Inside a worker, [nested calls](src/runtime/nested.ts) can run on the current thread when the regular pool is full. A blocking worker keeps its nested calls on its own thread.
+
 ## Benchmarks
 
 Four workers ran 96 checksums in **31 ms** with a warm pool. The same work took **117 ms** on the main thread. Those are medians from five runs on an AMD Ryzen 7 5700X with CachyOS and Bun 1.4.6-canary.1. The first worker run took 42 ms including startup.
